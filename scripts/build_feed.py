@@ -16,6 +16,7 @@ from pathlib import Path
 
 BASE = "https://www.nemweb.com.au"
 LISTING = BASE + "/Reports/Current/PredispatchIS_Reports/"
+ROOFTOP = BASE + "/Reports/Current/ROOFTOP_PV/FORECAST/"
 REGIONS = ["NSW1", "QLD1", "VIC1", "SA1", "TAS1"]
 NEM_TZ = timezone(timedelta(hours=10))  # NEM time is AEST all year
 # Rough grid intensity of what is not wind or solar, per region (t CO2 / MWh).
@@ -29,11 +30,11 @@ def get(url: str) -> bytes:
         return r.read()
 
 
-def newest_zip() -> str:
-    html = get(LISTING).decode("utf-8", "replace")
-    links = re.findall(r'href="([^"]+PUBLIC_PREDISPATCHIS_[^"]+\.zip)"', html, re.I)
+def newest_zip(listing: str = LISTING, prefix: str = "PUBLIC_PREDISPATCHIS_") -> str:
+    html = get(listing).decode("utf-8", "replace")
+    links = re.findall(r'href="([^"]+' + prefix + r'[^"]+\.zip)"', html, re.I)
     if not links:
-        raise SystemExit("No PREDISPATCHIS zips found in listing")
+        raise SystemExit(f"No {prefix} zips found in {listing}")
     last = sorted(links, key=lambda h: h.rsplit("/", 1)[-1])[-1]
     return last if last.startswith("http") else BASE + last
 
@@ -64,7 +65,24 @@ def to_iso(s: str) -> str:
     return dt.isoformat()
 
 
-def build(text: str, source: str) -> dict:
+def read_zip(data: bytes) -> str:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        name = next(n for n in z.namelist() if n.upper().endswith(".CSV"))
+        return z.read(name).decode("utf-8", "replace")
+
+
+def rooftop_forecast() -> dict:
+    """{(REGIONID, "YYYY/MM/DD HH:MM:SS"): MW} from the newest rooftop PV forecast. Empty on failure."""
+    try:
+        t = tables(read_zip(get(newest_zip(ROOFTOP, "PUBLIC_ROOFTOP_PV_FORECAST_"))))
+        return {(r["REGIONID"], r["INTERVAL_DATETIME"].strip('"')): num(r.get("POWERMEAN")) for r in t.get("FORECAST", [])}
+    except Exception as e:  # the feed still works without rooftop
+        print("rooftop forecast skipped:", e)
+        return {}
+
+
+def build(text: str, source: str, roof: dict | None = None) -> dict:
+    roof = roof or {}
     t = tables(text)
     prices = [r for r in t.get("REGION_PRICES", []) if r.get("INTERVENTION", "0") == "0"]
     sols = {(r["REGIONID"], r["DATETIME"]): r for r in t.get("REGION_SOLUTION", []) if r.get("INTERVENTION", "0") == "0"}
@@ -75,16 +93,20 @@ def build(text: str, source: str) -> dict:
         demand = num(s.get("TOTALDEMAND"))
         solar = num(s.get("SS_SOLAR_CLEAREDMW")) or num(s.get("SS_SOLAR_UIGF"))
         wind = num(s.get("SS_WIND_CLEAREDMW")) or num(s.get("SS_WIND_UIGF"))
+        rooftop = roof.get((reg, when.strip('"')))
         share = ci = None
         if demand and demand > 0 and solar is not None and wind is not None:
-            share = max(0.0, min(1.0, (solar + wind) / demand))
+            # Operational demand excludes rooftop PV, so add it to both sides.
+            total = demand + (rooftop or 0)
+            share = max(0.0, min(1.0, (solar + wind + (rooftop or 0)) / total))
             ci = round(OTHER_INTENSITY.get(reg, 0.8) * (1 - share), 3)
         regions.setdefault(reg, []).append({
             "t": to_iso(when),                    # end of the 30-min period
             "p": num(p.get("RRP")),               # $/MWh
             "d": demand,                          # MW
-            "solar": solar, "wind": wind,         # semi-scheduled MW (excl. rooftop)
-            "res": None if share is None else round(share, 3),
+            "solar": solar, "wind": wind,         # semi-scheduled MW
+            "roof": rooftop,                      # rooftop PV forecast MW (POWERMEAN)
+            "res": None if share is None else round(share, 3),  # (solar + wind + roof) / (demand + roof)
             "ci": ci,                             # est. t CO2/MWh = kg/kWh
         })
     for rows in regions.values():
@@ -94,7 +116,7 @@ def build(text: str, source: str) -> dict:
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "run": to_iso(run) if run else None,
         "source": source,
-        "note": "ci is a rough estimate: (1 - wind+solar share of demand) x a fixed regional factor. Rooftop solar and imports are ignored.",
+        "note": "res = (solar farms + wind + rooftop) / (operational demand + rooftop). ci is a rough estimate: (1 - res) x a fixed regional factor; imports, hydro and storage are not split out.",
         "regions": regions,
     }
 
@@ -105,10 +127,8 @@ def main(out_dir="site", local_zip=None):
     else:
         source = newest_zip()
         data = get(source)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        name = next(n for n in z.namelist() if n.upper().endswith(".CSV"))
-        text = z.read(name).decode("utf-8", "replace")
-    feed = build(text, source)
+    text = read_zip(data)
+    feed = build(text, source, {} if local_zip else rooftop_forecast())
     if not feed["regions"].get("VIC1"):
         raise SystemExit("Parsed no VIC1 rows: file layout may have changed")
     out = Path(out_dir)

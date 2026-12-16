@@ -14,11 +14,12 @@ Each row is one 30-minute period:
 | `t` | end of the period, NEM time (UTC+10) |
 | `p` | forecast regional price, $/MWh |
 | `d` | operational demand, MW |
-| `solar`, `wind` | semi-scheduled solar and wind farm output, MW (no rooftop) |
-| `res` | (solar + wind) / demand, capped at 1 |
+| `solar`, `wind` | semi-scheduled solar and wind farm output, MW |
+| `roof` | rooftop PV forecast, MW (`ROOFTOP_PV/FORECAST`, POWERMEAN); null if that file failed |
+| `res` | renewable share = (solar + wind + roof) / (demand + roof), capped at 1 |
 | `ci` | **rough** carbon intensity estimate, kg CO2/kWh = (1 − res) × a fixed regional factor |
 
-Source: `PUBLIC_PREDISPATCHIS` in `/Reports/Current/PredispatchIS_Reports/`. It runs to the end of the next trading day (04:00 AEST), so the horizon is about 17 to 40 hours depending on the time of day.
+Sources: `PUBLIC_PREDISPATCHIS` in `/Reports/Current/PredispatchIS_Reports/`, plus the newest `PUBLIC_ROOFTOP_PV_FORECAST` in `/Reports/Current/ROOFTOP_PV/FORECAST/`. It runs to the end of the next trading day (04:00 AEST), so the horizon is about 17 to 40 hours depending on the time of day.
 
 ## Setup
 
@@ -30,7 +31,7 @@ Source: `PUBLIC_PREDISPATCHIS` in `/Reports/Current/PredispatchIS_Reports/`. It 
 
 - GitHub can delay scheduled runs by 5 to 15 minutes at busy times.
 - GitHub pauses scheduled workflows in a repo with no commits for 60 days. Push any small commit (or re-enable it under Actions) to wake it.
-- `ci` ignores rooftop solar, imports and the real plant mix. Swap in OpenElectricity emissions data for something defensible.
+- `ci` ignores imports and the real plant mix (coal vs gas vs hydro). Swap in OpenElectricity emissions data for something defensible.
 
 ## Local run
 
