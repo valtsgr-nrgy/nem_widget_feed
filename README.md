@@ -14,7 +14,7 @@ Each row is one 30-minute period:
 | `t` | end of the period, NEM time (UTC+10) |
 | `p` | forecast regional price, $/MWh |
 | `d` | operational demand, MW |
-| `solar`, `wind` | semi-scheduled solar and wind farm output, MW |
+| `solar`, `wind` | semi-scheduled solar and wind farm output, MW (cleared dispatch). 0 means none is forecast to run, including when it is fully curtailed; the available MW (UIGF) is used only if the cleared value is missing |
 | `roof` | rooftop PV forecast, MW (`ROOFTOP_PV/FORECAST`, POWERMEAN); null if that file failed |
 | `res` | renewable share = (solar + wind + roof) / (demand + roof), capped at 1 |
 | `ci` | **rough** carbon intensity estimate, kg CO2/kWh = (1 − res) × a fixed regional factor |
