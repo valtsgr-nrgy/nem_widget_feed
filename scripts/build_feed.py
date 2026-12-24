@@ -60,6 +60,13 @@ def num(v):
         return None
 
 
+def dispatched(sol: dict, fuel: str):
+    """MW that is forecast to run. A cleared value of 0 is real (fully curtailed, e.g. at negative prices),
+    so the available MW (UIGF) is used only when the cleared value is missing."""
+    cleared = num(sol.get(f"SS_{fuel}_CLEAREDMW"))
+    return cleared if cleared is not None else num(sol.get(f"SS_{fuel}_UIGF"))
+
+
 def to_iso(s: str) -> str:
     dt = datetime.strptime(s.strip('"'), "%Y/%m/%d %H:%M:%S").replace(tzinfo=NEM_TZ)
     return dt.isoformat()
@@ -91,8 +98,8 @@ def build(text: str, source: str, roof: dict | None = None) -> dict:
         reg, when = p["REGIONID"], p["DATETIME"]
         s = sols.get((reg, when), {})
         demand = num(s.get("TOTALDEMAND"))
-        solar = num(s.get("SS_SOLAR_CLEAREDMW")) or num(s.get("SS_SOLAR_UIGF"))
-        wind = num(s.get("SS_WIND_CLEAREDMW")) or num(s.get("SS_WIND_UIGF"))
+        solar = dispatched(s, "SOLAR")
+        wind = dispatched(s, "WIND")
         rooftop = roof.get((reg, when.strip('"')))
         share = ci = None
         if demand and demand > 0 and solar is not None and wind is not None:
@@ -138,6 +145,9 @@ def main(out_dir="site", local_zip=None):
         one = {k: v for k, v in feed.items() if k != "regions"} | {"region": reg, "rows": rows}
         (out / f"{reg.lower()}.json").write_text(json.dumps(one, separators=(",", ":")))
     (out / "index.html").write_text("<p>NEM pre-dispatch feed: " + ", ".join(f'<a href="{r.lower()}.json">{r}</a>' for r in sorted(feed["regions"])) + "</p>")
+    vic = feed["regions"]["VIC1"]
+    print("VIC1 half-hours with solar farms at 0 MW:", sum(r["solar"] == 0 for r in vic), "wind at 0 MW:", sum(r["wind"] == 0 for r in vic),
+          "missing:", sum(r["res"] is None for r in vic))
     print(f"{len(feed['regions'])} regions, VIC1 rows {len(feed['regions']['VIC1'])}, from {source}")
 
 
