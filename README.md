@@ -15,11 +15,14 @@ Each row is one 30-minute period:
 | `p` | forecast regional price, $/MWh |
 | `d` | operational demand, MW |
 | `solar`, `wind` | semi-scheduled solar and wind farm output, MW (cleared dispatch). 0 means none is forecast to run, including when it is fully curtailed; the available MW (UIGF) is used only if the cleared value is missing |
+| `hydro` | `tas1` only: local generation that serves Tasmanian demand, less wind and solar, MW. Nearly all of it is hydro. Null elsewhere |
 | `roof` | rooftop PV forecast, MW (`ROOFTOP_PV/FORECAST`, POWERMEAN); null if that file failed |
-| `res` | renewable share = (solar + wind + roof) / (demand + roof), capped at 1 |
+| `res` | renewable share = (solar + wind + hydro + roof) / (demand + roof), capped at 1. AEMO's regional totals do not split out hydro, so outside Tasmania it is not counted and the share reads a little low |
 | `ci` | **rough** carbon intensity estimate, kg CO2/kWh = (1 − res) × a fixed regional factor |
 
 Sources: `PUBLIC_PREDISPATCHIS` in `/Reports/Current/PredispatchIS_Reports/`, plus the newest `PUBLIC_ROOFTOP_PV_FORECAST` in `/Reports/Current/ROOFTOP_PV/FORECAST/`. It runs to the end of the next trading day (04:00 AEST), so the horizon is about 17 to 40 hours depending on the time of day.
+
+Regions: `nsw1` includes the ACT. Western Australia and the Northern Territory are not in the NEM, so they are not in these files.
 
 ## Setup
 

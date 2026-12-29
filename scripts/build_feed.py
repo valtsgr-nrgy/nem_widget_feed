@@ -20,8 +20,12 @@ ROOFTOP = BASE + "/Reports/Current/ROOFTOP_PV/FORECAST/"
 REGIONS = ["NSW1", "QLD1", "VIC1", "SA1", "TAS1"]
 NEM_TZ = timezone(timedelta(hours=10))  # NEM time is AEST all year
 # Rough grid intensity of what is not wind or solar, per region (t CO2 / MWh).
-# Placeholder factors for an estimate only: VIC is brown-coal heavy, TAS is hydro.
-OTHER_INTENSITY = {"VIC1": 1.10, "NSW1": 0.85, "QLD1": 0.85, "SA1": 0.45, "TAS1": 0.10}
+# Placeholder factors for an estimate only: VIC is brown-coal heavy, TAS is imports from VIC.
+OTHER_INTENSITY = {"VIC1": 1.10, "NSW1": 0.85, "QLD1": 0.85, "SA1": 0.45, "TAS1": 1.10}
+# Tasmania's own scheduled plant is almost all hydro (its one gas station rarely runs), so there the rest of the
+# local generation counts as hydro, and what is left is imports from Victoria. AEMO's regional totals do not split
+# out hydro, so in the other regions it stays in "the rest" and their renewable share reads a little low.
+HYDRO_REGIONS = {"TAS1"}
 
 
 def get(url: str) -> bytes:
@@ -67,6 +71,15 @@ def dispatched(sol: dict, fuel: str):
     return cleared if cleared is not None else num(sol.get(f"SS_{fuel}_UIGF"))
 
 
+def hydro_mw(sol: dict):
+    """Local generation that serves local demand, less wind and solar. Exports are left out."""
+    demand, gen = num(sol.get("TOTALDEMAND")), num(sol.get("DISPATCHABLEGENERATION"))
+    wind, solar = dispatched(sol, "WIND"), dispatched(sol, "SOLAR")
+    if None in (demand, gen, wind, solar):
+        return None
+    return round(max(0.0, min(demand, gen) - wind - solar), 1)
+
+
 def to_iso(s: str) -> str:
     dt = datetime.strptime(s.strip('"'), "%Y/%m/%d %H:%M:%S").replace(tzinfo=NEM_TZ)
     return dt.isoformat()
@@ -102,18 +115,20 @@ def build(text: str, source: str, roof: dict | None = None) -> dict:
         wind = dispatched(s, "WIND")
         rooftop = roof.get((reg, when.strip('"')))
         share = ci = None
+        hydro = hydro_mw(s) if reg in HYDRO_REGIONS else None
         if demand and demand > 0 and solar is not None and wind is not None:
             # Operational demand excludes rooftop PV, so add it to both sides.
             total = demand + (rooftop or 0)
-            share = max(0.0, min(1.0, (solar + wind + (rooftop or 0)) / total))
+            share = max(0.0, min(1.0, (solar + wind + (hydro or 0) + (rooftop or 0)) / total))
             ci = round(OTHER_INTENSITY.get(reg, 0.8) * (1 - share), 3)
         regions.setdefault(reg, []).append({
             "t": to_iso(when),                    # end of the 30-min period
             "p": num(p.get("RRP")),               # $/MWh
             "d": demand,                          # MW
             "solar": solar, "wind": wind,         # semi-scheduled MW
+            "hydro": hydro,                       # TAS1 only: hydro that serves local demand, MW
             "roof": rooftop,                      # rooftop PV forecast MW (POWERMEAN)
-            "res": None if share is None else round(share, 3),  # (solar + wind + roof) / (demand + roof)
+            "res": None if share is None else round(share, 3),  # (solar + wind + hydro + roof) / (demand + roof)
             "ci": ci,                             # est. t CO2/MWh = kg/kWh
         })
     for rows in regions.values():
@@ -123,7 +138,7 @@ def build(text: str, source: str, roof: dict | None = None) -> dict:
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "run": to_iso(run) if run else None,
         "source": source,
-        "note": "res = (solar farms + wind + rooftop) / (operational demand + rooftop). ci is a rough estimate: (1 - res) x a fixed regional factor; imports, hydro and storage are not split out.",
+        "note": "res = (solar farms + wind + hydro in TAS1 + rooftop) / (operational demand + rooftop). ci is a rough estimate: (1 - res) x a fixed regional factor; imports, storage and hydro outside TAS1 are not split out.",
         "regions": regions,
     }
 
@@ -136,8 +151,9 @@ def main(out_dir="site", local_zip=None):
         data = get(source)
     text = read_zip(data)
     feed = build(text, source, {} if local_zip else rooftop_forecast())
-    if not feed["regions"].get("VIC1"):
-        raise SystemExit("Parsed no VIC1 rows: file layout may have changed")
+    missing = [g for g in REGIONS if not feed["regions"].get(g)]
+    if missing:
+        raise SystemExit(f"Parsed no rows for {missing}: file layout may have changed")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "nem.json").write_text(json.dumps(feed, separators=(",", ":")))
@@ -148,6 +164,12 @@ def main(out_dir="site", local_zip=None):
     vic = feed["regions"]["VIC1"]
     print("VIC1 half-hours with solar farms at 0 MW:", sum(r["solar"] == 0 for r in vic), "wind at 0 MW:", sum(r["wind"] == 0 for r in vic),
           "missing:", sum(r["res"] is None for r in vic))
+    for r in tables(text).get("REGION_SOLUTION", []):
+        if r.get("REGIONID") == "TAS1":   # the first and a few later rows, to check the hydro sum by eye
+            tas = {k: r.get(k) for k in ("DATETIME", "TOTALDEMAND", "DISPATCHABLEGENERATION", "DISPATCHABLELOAD", "NETINTERCHANGE", "SS_WIND_CLEAREDMW", "SS_SOLAR_CLEAREDMW")}
+            if tas["DATETIME"].strip('"').endswith(("00:00:00", "06:00:00", "12:00:00", "18:00:00")):
+                print("TAS1", list(tas.values()), "hydro", hydro_mw(r))
+    print("mean renewable share:", {k: round(sum(x["res"] or 0 for x in v) / len(v), 2) for k, v in sorted(feed["regions"].items())})
     print(f"{len(feed['regions'])} regions, VIC1 rows {len(feed['regions']['VIC1'])}, from {source}")
 
 
